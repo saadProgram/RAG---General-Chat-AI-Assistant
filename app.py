@@ -6,7 +6,6 @@ import openai
 import pinecone
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
-from IPython.display import Markdown
 from collections import defaultdict
 # from google import genai
 
@@ -78,31 +77,44 @@ def extract_text_from_pdf(file_path):
         return None
 
 
+def clear_pinecone_namespace(namespace="ns1"):
+    """Delete all vectors in a Pinecone namespace only if it has data."""
+    try:
+        stats = INDEX.describe_index_stats()
+        namespaces = getattr(stats, "namespaces", None)
+        has_namespace = isinstance(namespaces, dict) and namespace in namespaces
+        if getattr(stats, "total_vector_count", 0) > 0 and (not isinstance(namespaces, dict) or has_namespace):
+            INDEX.delete(namespace=namespace, delete_all=True)
+            print(f"Deleted previous information from Pinecone namespace '{namespace}'.")
+    except Exception as e:
+        print(f"Note: No existing data to delete or namespace doesn't exist yet: {e}")
+
+
 def rag_query(query, top_k=10, session_id='default_session'):
     """
     Perform a RAG query using Pinecone's managed embeddings and OpenAI.
     """
     try:
-        # Search Pinecone for relevant contexts
-        results = INDEX.search(
-            namespace="ns1",
-            query={
-                "top_k": top_k,
-                "inputs": {
-                    'text': query
-                }
-            }
-        )
-        
-        # Extract relevant contexts from the results
         contexts = []
-        for hit in results["result"]["hits"]:
-            if "text" in hit["fields"]:
-                contexts.append(hit["fields"]["text"])
-        
-        # If no contexts were found, return None to fall back to regular response
+        if DOC_UPLOADED:
+            # Search Pinecone for relevant contexts
+            results = INDEX.search(
+                namespace="ns1",
+                query={
+                    "top_k": top_k,
+                    "inputs": {
+                        'text': query
+                    }
+                }
+            )
+
+            # Extract relevant contexts from the results
+            for hit in results["result"]["hits"]:
+                if "text" in hit["fields"]:
+                    contexts.append(hit["fields"]["text"])
+
+        # If no contexts were found, provide fallback note
         if not contexts:
-            # return "No context provided. Please Upload documents"
             contexts.append("There is no context/information found.")
         
         # Combine contexts
@@ -171,7 +183,7 @@ def rag_query(query, top_k=10, session_id='default_session'):
             """
             
         response = CLIENT.chat.completions.create(
-            model="gemini-2.0-flash",
+            model="gemini-flash-latest",
             messages=[
                 {"role": "system", "content": system_message + "\n\nIMPORTANT: Do not use markdown formatting in your responses. Provide plain text only."},
                 {
@@ -182,7 +194,7 @@ def rag_query(query, top_k=10, session_id='default_session'):
             
             temperature=0.2,
             top_p=0.95,
-            max_tokens=1000, # Type max_tokens when using gemini
+            max_tokens=8192, # Allow headroom for both reasoning and full response tokens
             response_format={"type": "text"}
         )
         
@@ -205,14 +217,7 @@ def clear_history():
 def index():
     global DOC_UPLOADED
     DOC_UPLOADED = False
-    try:
-        # Check if namespace exists before deleting
-        INDEX.describe_index_stats()
-        # Only attempt to delete if the index exists
-        INDEX.delete(namespace="ns1", delete_all=True)
-        print("Deleted previous information from Pinecone namespace 'ns1'.")
-    except Exception as e:
-        print(f"Note: No existing data to delete or namespace doesn't exist yet: {e}")
+    clear_pinecone_namespace("ns1")
     # Don't clear chat history when index page is refreshed
     return render_template('index.html')
 
@@ -245,14 +250,7 @@ def upload_pdf():
             text_chunks = [extracted_text[i:i+1000] for i in range(0, len(extracted_text), 1000)]
 
             # Clear the previous information from Pinecone
-            try:
-                # Check if namespace exists before deleting
-                INDEX.describe_index_stats()
-                # Only attempt to delete if the index exists
-                INDEX.delete(namespace="ns1", delete_all=True)
-                print("Deleted previous information from Pinecone namespace 'ns1'.")
-            except Exception as e:
-                print(f"Note: No existing data to delete or namespace doesn't exist yet: {e}")
+            clear_pinecone_namespace("ns1")
             
             print("Uploading new information in batches...")
             # Process in batches of 90 (below Pinecone's limit of 96)
@@ -269,7 +267,7 @@ def upload_pdf():
                 ]
                 
                 # Upsert batch to Pinecone
-                INDEX.upsert_records("ns1", batch_data)
+                INDEX.upsert_records(namespace="ns1", records=batch_data)
                 print(f"Uploaded batch {i//batch_size + 1} of {(len(text_chunks) + batch_size - 1)//batch_size}")
         except Exception as e:
             print(f"Error uploading to Pinecone: {e}")
@@ -295,6 +293,8 @@ def chat():
     
     # First try to get a response using RAG with Pinecone
     rag_response = rag_query(user_message, session_id=session_id)
+    if rag_response is None:
+        return jsonify({'error': 'Failed to generate a response. Please try again.'}), 500
     
     # Add assistant response to chat history
     chat_history[session_id].append({"role": "assistant", "content": rag_response})

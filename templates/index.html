@@ -228,7 +228,7 @@
                 const messageDiv = document.createElement('div');
                 messageDiv.className = 'message bot-message';
                 // Use marked.js to convert markdown to HTML
-                messageDiv.innerHTML = marked.parse(message);
+                messageDiv.innerHTML = marked.parse(String(message ?? ''));
                 chatBox.appendChild(messageDiv);
                 chatBox.scrollTop = chatBox.scrollHeight;
             }
@@ -251,7 +251,7 @@
             .then(data => {
                 console.log('Chat history cleared');
                 // Clear the chat display in the UI
-                document.getElementById('chat-container').innerHTML = '';
+                chatBox.innerHTML = '';
             })
             .catch(error => console.error('Error clearing chat history:', error));
             }
